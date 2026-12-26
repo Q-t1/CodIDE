@@ -11,9 +11,9 @@
 # the note there); nothing here reads the consuming flake's `specialArgs`.
 flakeInputs:
 {
-  pkgs,
-  lib,
   config,
+  lib,
+  pkgs,
   ...
 }:
 
@@ -25,6 +25,8 @@ let
   # containers), "none" leaves autodetection be.
   cfg = config.programs.codingIde;
   clipboardProvider = cfg.clipboardProvider;
+
+  icons = import ./icons.nix;
 
   # WSL: try the fast native Wayland path (wl-copy/wl-paste) and fall back to
   # the always-present Windows tools (clip.exe / PowerShell Get-Clipboard),
@@ -101,12 +103,12 @@ in
 {
   imports = [ flakeInputs.nixvim.homeModules.nixvim ];
 
-  # The shared base (config/common/home.nix) enables programs.neovim, which also
-  # wants to own ~/.config/nvim. nixvim manages that directory itself, so turn
-  # the plain neovim module off here to avoid a collision.
-  programs.neovim.enable = lib.mkForce false;
+  # Home Manager's plain programs.neovim also wants to own ~/.config/nvim (and
+  # the vi/vim aliases). nixvim manages all of that itself, so force the plain
+  # module off even where the host's own config enables it.
+  programs.neovim.enable = lib.mkIf cfg.enable (lib.mkForce false);
 
-  programs.nixvim = {
+  programs.nixvim = lib.mkIf cfg.enable {
     enable = true;
     defaultEditor = true;
     viAlias = true;
@@ -130,15 +132,6 @@ in
     globals = {
       mapleader = " ";
       maplocalleader = " ";
-
-      # vim-visual-multi: bind VSCode's Ctrl-d ("select next occurrence") and
-      # Ctrl-shift-l ("select all occurrences") to the multi-cursor engine.
-      VM_maps = {
-        "Find Under" = "<C-d>";
-        "Find Subword Under" = "<C-d>";
-        "Select All" = "<C-S-l>";
-      };
-      VM_show_warnings = 0;
 
       # yazi is the file manager (its own left zellij pane); disable netrw so
       # `nvim <dir>` doesn't open a directory buffer (on 0.12 `gx` uses
@@ -204,7 +197,7 @@ in
     # theme without per-plugin wiring. barbar is not among those defaults, so
     # it is switched on explicitly. Catppuccin italicises comments by default
     # (parity with the old vscode theme), and term_colors themes the
-    # toggleterm / :terminal palette to match.
+    # :terminal palette (the Claude split) to match.
     colorschemes.catppuccin = {
       enable = true;
       settings = {
@@ -221,7 +214,29 @@ in
       # modified dots, click-to-switch and middle-click-to-close. Files sent
       # from yazi/fif land here (see CodingIdeFocusEditor in extraConfigLua).
       barbar.enable = true;
-      which-key.enable = true;
+
+      which-key = {
+        enable = true;
+        # Name the <leader> menus so the popup reads as labelled groups
+        # instead of a flat key list.
+        settings.spec =
+          lib.mapAttrsToList
+            (key: group: {
+              __unkeyed-1 = "<leader>${key}";
+              inherit group;
+            })
+            {
+              a = "AI / Claude";
+              b = "File";
+              c = "Code";
+              f = "Find";
+              g = "Git";
+              q = "Session";
+              s = "Search / replace";
+              x = "Diagnostics";
+            };
+      };
+
       indent-blankline.enable = true;
       todo-comments.enable = true;
       fidget.enable = true; # LSP progress spinner
@@ -255,10 +270,10 @@ in
                 __unkeyed-1 = "diagnostics";
                 sources = [ "nvim_diagnostic" ];
                 symbols = {
-                  error = " ";
-                  warn = " ";
-                  info = " ";
-                  hint = " ";
+                  error = "${icons.error} ";
+                  warn = "${icons.warn} ";
+                  info = "${icons.info} ";
+                  hint = "${icons.hint} ";
                 };
                 update_in_insert = false;
               }
@@ -274,7 +289,7 @@ in
                       names[#names + 1] = c.name
                     end
                     if #names == 0 then return "no LSP" end
-                    return " " .. table.concat(names, ",")
+                    return "${icons.lsp} " .. table.concat(names, ",")
                   end
                 '';
               }
@@ -287,8 +302,9 @@ in
 
       # ---- Navigation -------------------------------------------------------
       # The file manager is yazi, running as its own persistent left zellij pane
-      # (see home.nix). It opens files here over a socket, so nothing about the
-      # tree lives in this file. Telescope stays for fuzzy find / grep / symbols.
+      # (see ./default.nix). It opens files here over a socket, so nothing about
+      # the tree lives in this file. Telescope stays for fuzzy find / grep /
+      # symbols.
 
       # flash.nvim: label-based on-screen jumps (the IntelliJ/AceJump motion).
       # `s` + two chars labels every match to hop anywhere visible; `S` jumps by
@@ -322,14 +338,39 @@ in
       nvim-surround.enable = true;
       comment.enable = true;
 
-      # Integrated terminal panel at the bottom (VSCode's Ctrl-` panel).
-      # Opened with <leader>t (Space t) — Windows Terminal can't deliver
-      # Ctrl-` to a WSL app, so the panel is bound to a leader key instead.
-      toggleterm = {
+      # VSCode-style multi-cursor: Ctrl-d selects the next occurrence,
+      # Ctrl-Shift-l all of them.
+      visual-multi = {
         enable = true;
         settings = {
-          direction = "horizontal";
-          size = 14;
+          maps = {
+            "Find Under" = "<C-d>";
+            "Find Subword Under" = "<C-d>";
+            "Select All" = "<C-S-l>";
+          };
+          show_warnings = 0;
+        };
+      };
+
+      # Project-wide find & replace, editable in place (VSCode's Ctrl-Shift-F
+      # Search panel). Opens a buffer listing every match across the project;
+      # edit the "Replace" line and :w / <leader>sr-apply to rewrite all files.
+      grug-far.enable = true;
+
+      # ---- Claude Code ------------------------------------------------------
+      # Mirrors the VSCode/JetBrains extension: shared selection, in-editor
+      # diffs, and a `claude` terminal. auto_start is off so the WebSocket
+      # bridge only comes up when you open Claude. The `claude` binary itself
+      # comes from `dependencies` below.
+      claudecode = {
+        enable = true;
+        settings = {
+          auto_start = false;
+          terminal = {
+            provider = "native";
+            split_side = "right";
+            split_width_percentage = 0.35;
+          };
         };
       };
 
@@ -382,6 +423,10 @@ in
         };
       };
       treesitter-context.enable = true;
+
+      # Helm charts: vim-helm sets filetype=helm on templates so the YAML server
+      # does not choke on Go templating; helm_ls (under lsp) serves them.
+      helm.enable = true;
 
       # ---- Markdown reading -------------------------------------------------
       # render-markdown.nvim turns a raw `.md` buffer into a formatted document
@@ -471,6 +516,14 @@ in
             };
           };
 
+          # Helm templates (filetype=helm, see plugins.helm): completion and
+          # hover for chart values, with yaml-language-server driven for the
+          # YAML parts.
+          helm_ls = {
+            enable = true;
+            settings.helm-ls.yamlls.path = "yaml-language-server";
+          };
+
           # JSON / JSONC (with SchemaStore catalog).
           jsonls.enable = true;
 
@@ -542,40 +595,40 @@ in
       };
     };
 
-    # Helm charts: towolf/vim-helm sets filetype=helm for templates so the YAML
-    # server does not choke on Go templating, and helm-ls (wired below) provides
-    # completion/hover for chart values.
-    extraPlugins = with pkgs.vimPlugins; [
-      vim-helm
-      vim-visual-multi # VSCode-style multi-cursor (Ctrl-d)
-      claudecode-nvim # Claude Code IDE integration (like the VSCode extension)
-      grug-far-nvim # VSCode-style project-wide find & replace (Search panel)
-    ];
+    # Inline diagnostics UX. Neovim's defaults leave virtual text off, so
+    # errors only show in the gutter/float; turn on IntelliJ-style inline
+    # messages, sort by severity so the worst wins a line, and give floats a
+    # border. Nerd Font sign glyphs (the terminal already has one for
+    # web-devicons) replace the default letters.
+    diagnostic.settings = {
+      severity_sort = true;
+      underline = true;
+      update_in_insert = false;
+      virtual_text = {
+        spacing = 2;
+        source = "if_many";
+        prefix = "●";
+      };
+      float = {
+        border = "rounded";
+        source = true;
+      };
+      signs.text = {
+        "__rawKey__vim.diagnostic.severity.ERROR" = icons.error;
+        "__rawKey__vim.diagnostic.severity.WARN" = icons.warn;
+        "__rawKey__vim.diagnostic.severity.INFO" = icons.info;
+        "__rawKey__vim.diagnostic.severity.HINT" = icons.hint;
+      };
+    };
 
-    # nixvim has no helm_ls option, so register it with Neovim's built-in LSP
-    # API. The older `require('lspconfig').helm_ls.setup()` framework is
-    # deprecated on 0.11+; its warning would otherwise pop up as a startup
-    # toast now that nvim-notify intercepts vim.notify.
     extraConfigLua = ''
       -- ui2 (experimental core messages/cmdline UI): with cmdheight=0 (opts)
       -- messages go to an ephemeral float instead of hit-enter prompts.
       require("vim._core.ui2").enable({ msg = { targets = "msg" } })
 
-      vim.lsp.config("helm_ls", {
-        cmd = { "helm_ls", "serve" },
-        filetypes = { "helm" },
-        root_markers = { "Chart.yaml" },
-        settings = {
-          ["helm-ls"] = {
-            yamlls = { path = "yaml-language-server" },
-          },
-        },
-      })
-      vim.lsp.enable("helm_ls")
-
       -- The file manager is yazi, running as its own persistent left zellij pane
-      -- (see home.nix: the `coding` layout). Neovim starts with --listen on a
-      -- session-scoped socket; yazi/fif open files via --remote so they appear
+      -- (see ./default.nix: the `coding` layout). Neovim starts with --listen on
+      -- a tab-scoped socket; yazi/fif open files via --remote so they appear
       -- as buffers in the barbar tabline at the top of the editor pane.
       -- <S-h>/<S-l> cycle those buffers; <C-b>/<leader>e move focus to yazi.
 
@@ -609,18 +662,6 @@ in
         end,
       })
 
-      -- Claude Code integration — mirrors the VSCode/JetBrains extension:
-      -- shared selection, in-editor diffs, and a `claude` terminal. auto_start
-      -- is off so the WebSocket bridge only comes up when you open Claude.
-      require("claudecode").setup({
-        auto_start = false,
-        terminal = {
-          provider = "native",
-          split_side = "right",
-          split_width_percentage = 0.35,
-        },
-      })
-
       -- Name the surrounding zellij tab after the project whenever the IDE is
       -- opened on one, so tabs read "config-manager" instead of zellij's
       -- default "Tab #1". Prefer the git repo root's name, falling back to the
@@ -649,11 +690,6 @@ in
         end,
       })
 
-      -- Project-wide find & replace, editable in place (VSCode's Ctrl-Shift-F
-      -- Search panel). Opens a buffer listing every match across the project;
-      -- edit the "Replace" line and :w / <leader>sr-apply to rewrite all files.
-      require("grug-far").setup({})
-
       -- System-clipboard bridge, chosen per host (see clipboardProvider in
       -- the let block: WSL → Windows tools, macOS → pbcopy/pbpaste, headless
       -- containers → OSC 52 terminal escapes).
@@ -666,10 +702,12 @@ in
       -- Seamless window/pane navigation across Neovim splits and zellij panes.
       -- Ctrl-h/j/k/l moves between Neovim splits; at the outermost split it hops
       -- to the adjacent zellij pane instead, so the two read as one continuous
-      -- space (the zellij analogue of vim-tmux-navigator). Moving *into* Neovim
-      -- from another zellij pane uses zellij's own Alt-h/j/k/l — in a shell pane
-      -- Ctrl-h is backspace, so it can't be the universal mover. The zellij keys
-      -- that would otherwise shadow these Ctrl chords are freed in home.nix.
+      -- space (the zellij analogue of vim-tmux-navigator). yazi takes part too
+      -- (Ctrl-l / Ctrl-j, see ./default.nix). The shell pane can't — there
+      -- Ctrl-h is backspace and Ctrl-k/l edit the line — so out of it you use
+      -- zellij's Ctrl-g prefix (Ctrl-g k), or Alt-k where Alt exists. The
+      -- zellij keys that would otherwise shadow these Ctrl chords are freed in
+      -- ./default.nix.
       local function zellij_nav(nvim_dir, zellij_dir)
         local before = vim.api.nvim_get_current_win()
         vim.cmd.wincmd(nvim_dir)
@@ -687,27 +725,6 @@ in
           zellij_nav(m[1], m[2])
         end, { desc = "Navigate window/pane " .. m[2] })
       end
-
-      -- Inline diagnostics UX. Neovim's defaults leave virtual text off, so
-      -- errors only show in the gutter/float; turn on IntelliJ-style inline
-      -- messages, sort by severity so the worst wins a line, and give floats a
-      -- border. Nerd Font sign glyphs (the terminal already has one for
-      -- web-devicons) replace the default letters.
-      vim.diagnostic.config({
-        severity_sort = true,
-        underline = true,
-        update_in_insert = false,
-        virtual_text = { spacing = 2, source = "if_many", prefix = "●" },
-        float = { border = "rounded", source = true },
-        signs = {
-          text = {
-            [vim.diagnostic.severity.ERROR] = "",
-            [vim.diagnostic.severity.WARN] = "",
-            [vim.diagnostic.severity.INFO] = "",
-            [vim.diagnostic.severity.HINT] = "",
-          },
-        },
-      })
 
       -- Inlay hints (parameter names, inferred types) — the closest thing to
       -- VSCode/IntelliJ hints. Enabled per-buffer on attach; servers that don't
@@ -765,30 +782,21 @@ in
         end,
       })
 
-      -- Name the which-key <leader> menus so the popup reads as labelled groups
-      -- instead of a flat key list.
-      require("which-key").add({
-        { "<leader>a", group = "AI / Claude" },
-        { "<leader>b", group = "File" },
-        { "<leader>c", group = "Code" },
-        { "<leader>f", group = "Find" },
-        { "<leader>g", group = "Git" },
-        { "<leader>q", group = "Session" },
-        { "<leader>s", group = "Search / replace" },
-        { "<leader>x", group = "Diagnostics" },
-      })
-
       -- Full git UI (stage/commit/branch/rebase) floated over the editor, the
-      -- git-workflow companion to the inline gitsigns hunk keymaps. Reuses the
-      -- toggleterm runtime already loaded for the bottom terminal panel.
-      local lazygit = require("toggleterm.terminal").Terminal:new({
-        cmd = "lazygit",
-        direction = "float",
-        float_opts = { border = "curved" },
-        hidden = true,
-      })
+      -- git-workflow companion to the inline gitsigns hunk keymaps. It runs in
+      -- a floating zellij pane, zellij being the IDE's one terminal system;
+      -- quitting lazygit closes the pane. Outside zellij (single-file $EDITOR
+      -- use) there is nothing to float it in, and `gitview` is the way in.
       vim.keymap.set("n", "<leader>gg", function()
-        lazygit:toggle()
+        if vim.env.ZELLIJ == nil then
+          vim.notify("lazygit floats in a zellij pane; outside zellij, use `gitview`", vim.log.levels.WARN)
+          return
+        end
+        vim.system({
+          "zellij", "run", "--floating", "--close-on-exit", "--name", "lazygit",
+          "--cwd", vim.uv.cwd(), "--width", "90%", "--height", "90%", "-x", "5%", "-y", "5%",
+          "--", "${lib.getExe pkgs.lazygit}",
+        })
       end, { desc = "Lazygit" })
 
       -- kubeconform: strict Kubernetes manifest conformance, complementing the
@@ -875,36 +883,6 @@ in
         end,
       })
 
-      -- Terminal tab system: <A-t> creates a new horizontal terminal tab,
-      -- <A-[> / <A-]> cycle through them in normal mode.
-      -- <leader>t toggles whichever terminal is currently active.
-      do
-        local term_count = 1
-        local term_active = 1
-
-        local function term_go(id)
-          vim.cmd("ToggleTerm count=" .. id)
-          term_active = id
-        end
-
-        vim.keymap.set("n", "<leader>t", function()
-          term_go(term_active)
-        end, { desc = "Toggle terminal" })
-
-        vim.keymap.set({ "n", "t" }, "<A-t>", function()
-          term_count = term_count + 1
-          term_go(term_count)
-        end, { desc = "New terminal tab" })
-
-        vim.keymap.set("n", "<A-[>", function()
-          if term_active > 1 then term_go(term_active - 1) end
-        end, { desc = "Previous terminal tab" })
-
-        vim.keymap.set("n", "<A-]>", function()
-          if term_active < term_count then term_go(term_active + 1) end
-        end, { desc = "Next terminal tab" })
-      end
-
       -- flash.nvim jump motions. `s` + two chars labels every visible match and
       -- teleports there (normal/visual/operator-pending). `S` jumps by treesitter
       -- node, but only in normal/operator mode so nvim-surround keeps visual `S`
@@ -951,6 +929,14 @@ in
       })
     '';
 
+    # `claude` CLI on Neovim's PATH, for claudecode.nvim. Which build (and
+    # whether at all) is the host's call — see programs.codingIde.claudeCode.
+    # Set explicitly because the plugin would otherwise pull nixvim's own
+    # (unfree) pkgs.claude-code.
+    dependencies.claude-code = {
+      inherit (cfg.claudeCode) enable package;
+    };
+
     # Formatters / linters / kube tooling that must be on Neovim's PATH.
     # (LSP server binaries are added automatically by the server options above.)
     extraPackages =
@@ -961,15 +947,10 @@ in
         stylua
         shfmt
         yamllint
-        helm-ls
         kubeconform
         kustomize
-        lazygit # full git UI, floated on <leader>gg (see extraConfigLua)
         ripgrep # `rg` backs grug-far's find & replace (and Telescope live_grep)
       ]
-      # `claude` CLI, used by the claudecode.nvim integration. Which build (and
-      # whether at all) is the host's call — see programs.codingIde.claudeCode.
-      ++ lib.optional cfg.claudeCode.enable cfg.claudeCode.package
       # wl-copy/wl-paste: the fast path for the WSL clipboard bridge only. It is
       # a Linux-only package (it pulls wayland), so every other provider —
       # notably macOS' pbcopy — must not drag it in.
@@ -977,9 +958,13 @@ in
 
     # VSCode-style keybindings.
     #
-    # Terminal caveat: Windows Terminal cannot deliver most Ctrl-Shift-<key>
-    # chords to a WSL app (no kitty keyboard protocol), so those are marked
-    # "best effort" and each has a reliable F-key or <leader> equivalent.
+    # Terminal caveat: every action has a key that reaches Neovim through a
+    # stock Ghostty on macOS and a stock Windows Terminal, on a French layout
+    # too: a Ctrl+letter chord or a <leader> sequence (see the zellij keybinds
+    # in ./default.nix for the full rule). Ctrl+Shift chords (most of which
+    # Windows Terminal keeps for itself), Ctrl+punctuation (Shift or AltGr on
+    # AZERTY) and Alt chords (Option on macOS) are only extras, marked "best
+    # effort". F-keys work everywhere, but behind Fn on a Mac keyboard.
     keymaps = [
       # -- Command palette / quick open --------------------------------------
       {
@@ -1101,14 +1086,34 @@ in
           "c"
         ];
         key = "<C-v>";
-        action = "<C-r>+"; # normal-mode <C-v> stays visual-block
+        # Windows Terminal pastes on Ctrl-v itself, to the same effect; the
+        # mapping serves Ghostty. Normal-mode <C-v> stays visual-block, with
+        # <C-q> as the spelling that gets past Windows Terminal.
+        action = "<C-r>+";
         options.desc = "Paste from system clipboard";
       }
 
       # -- Comment toggle (Ctrl-/) -------------------------------------------
+      # <leader>/ is the reliable one: on AZERTY `/` is Shift-:, so Ctrl-/
+      # can't be typed. gcc / gc (Comment.nvim) work too.
       {
         mode = "n";
-        key = "<C-/>";
+        key = "<leader>/";
+        action = "<cmd>lua require('Comment.api').toggle.linewise.current()<cr>";
+        options.desc = "Toggle comment";
+      }
+      {
+        mode = "v";
+        key = "<leader>/";
+        action = "<Plug>(comment_toggle_linewise_visual)";
+        options = {
+          remap = true;
+          desc = "Toggle comment";
+        };
+      }
+      {
+        mode = "n";
+        key = "<C-/>"; # best effort
         action = "<cmd>lua require('Comment.api').toggle.linewise.current()<cr>";
         options.desc = "Toggle comment";
       }
@@ -1137,48 +1142,23 @@ in
         };
       }
 
-      # -- Move / duplicate lines (Alt-Up/Down) ------------------------------
-      {
-        mode = "n";
-        key = "<A-Down>";
-        action = "<cmd>m .+1<cr>==";
-        options.desc = "Move line down";
-      }
-      {
-        mode = "n";
-        key = "<A-Up>";
-        action = "<cmd>m .-2<cr>==";
-        options.desc = "Move line up";
-      }
-      {
-        mode = "i";
-        key = "<A-Down>";
-        action = "<esc><cmd>m .+1<cr>==gi";
-        options.desc = "Move line down";
-      }
-      {
-        mode = "i";
-        key = "<A-Up>";
-        action = "<esc><cmd>m .-2<cr>==gi";
-        options.desc = "Move line up";
-      }
+      # -- Move lines (VSCode's Alt-Up/Down) ---------------------------------
+      # Alt-arrows never reach Neovim here (zellij and Windows Terminal both
+      # move pane focus with them; Ghostty rewrites Option-Left/Right on
+      # macOS), so moving lines is Ctrl-j / Ctrl-k on a visual selection — V
+      # first for a single line. In normal mode those chords stay the pane
+      # navigation (see extraConfigLua).
       {
         mode = "v";
-        key = "<A-Down>";
+        key = "<C-j>";
         action = ":m '>+1<cr>gv=gv";
         options.desc = "Move selection down";
       }
       {
         mode = "v";
-        key = "<A-Up>";
+        key = "<C-k>";
         action = ":m '<-2<cr>gv=gv";
         options.desc = "Move selection up";
-      }
-      {
-        mode = "n";
-        key = "<A-S-Down>"; # best effort
-        action = "<cmd>t.<cr>";
-        options.desc = "Duplicate line down";
       }
 
       # -- Code navigation (F-keys mirror VSCode) ----------------------------
@@ -1218,18 +1198,8 @@ in
         action = "<cmd>lua vim.diagnostic.jump({ count = -1, float = true })<cr>";
         options.desc = "Previous problem";
       }
-      {
-        mode = "n";
-        key = "<A-Left>";
-        action = "<C-o>";
-        options.desc = "Navigate back";
-      }
-      {
-        mode = "n";
-        key = "<A-Right>";
-        action = "<C-i>";
-        options.desc = "Navigate forward";
-      }
+      # Navigate back / forward is Neovim's own Ctrl-o / Ctrl-i (VSCode's
+      # Alt-Left/Right can't reach Neovim, see "Move lines" above).
 
       # -- Format ------------------------------------------------------------
       {
